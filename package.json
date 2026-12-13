@@ -1,0 +1,131 @@
+{
+  "name": "code-reader",
+  "displayName": "Code Reader",
+  "description": "Read branch and commit changes like a pull request: file tree, unified/split diffs, rendered Markdown diffs.",
+  "version": "0.1.0",
+  "publisher": "local",
+  "private": true,
+  "license": "UNLICENSED",
+  "engines": {
+    "vscode": "^1.100.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [],
+  "contributes": {
+    "commands": [
+      {
+        "command": "codeReader.open",
+        "title": "Open PR Reader",
+        "category": "Code Reader",
+        "icon": "$(git-pull-request)"
+      },
+      {
+        "command": "codeReader.goToDefinition",
+        "title": "Go to Definition",
+        "category": "Code Reader"
+      },
+      {
+        "command": "codeReader.goToImplementation",
+        "title": "Go to Implementations",
+        "category": "Code Reader"
+      },
+      {
+        "command": "codeReader.addComment",
+        "title": "Add Comment…",
+        "category": "Code Reader"
+      }
+    ],
+    "menus": {
+      "scm/title": [
+        {
+          "command": "codeReader.open",
+          "group": "navigation",
+          "when": "scmProvider == git"
+        }
+      ],
+      "webview/context": [
+        {
+          "command": "codeReader.goToDefinition",
+          "group": "navigation@1",
+          "when": "webviewId == 'codeReader' && webviewSection == 'code'"
+        },
+        {
+          "command": "codeReader.goToImplementation",
+          "group": "navigation@2",
+          "when": "webviewId == 'codeReader' && webviewSection == 'code'"
+        },
+        {
+          "command": "codeReader.addComment",
+          "group": "1_comment@1",
+          "when": "webviewId == 'codeReader' && codeReaderLine"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "codeReader.addComment",
+          "when": "false"
+        },
+        {
+          "command": "codeReader.goToDefinition",
+          "when": "false"
+        },
+        {
+          "command": "codeReader.goToImplementation",
+          "when": "false"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Code Reader",
+      "properties": {
+        "codeReader.contextLines": {
+          "type": "number",
+          "default": 5,
+          "minimum": 0,
+          "description": "Number of unchanged context lines around each change."
+        },
+        "codeReader.largeFileLineLimit": {
+          "type": "number",
+          "default": 1500,
+          "description": "Diffs with more changed lines than this are collapsed until you click 'Load diff'."
+        },
+        "codeReader.openDefinitionIn": {
+          "type": "string",
+          "enum": [
+            "activeGroup",
+            "beside"
+          ],
+          "default": "activeGroup",
+          "enumDescriptions": [
+            "Open as a new tab in the same editor group as the reader.",
+            "Open as a new tab in the editor group next to the reader."
+          ],
+          "description": "Where Go to Definition / Implementation opens the target file."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node esbuild.mjs",
+    "watch": "node esbuild.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "node esbuild.mjs --tests && node --test dist-test/*.test.mjs",
+    "package": "npm run typecheck && node esbuild.mjs --production && vsce package --allow-missing-repository --skip-license -o code-reader.vsix"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "1.100.0",
+    "@vscode/vsce": "^3.6.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.9.0"
+  },
+  "dependencies": {
+    "diff": "^9.0.0",
+    "diff2html": "^3.4.56",
+    "highlight.js": "^11.12.0",
+    "markdown-it": "^15.0.3"
+  }
+}
