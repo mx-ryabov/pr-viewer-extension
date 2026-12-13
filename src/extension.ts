@@ -20,6 +20,7 @@ export function activate(context: vscode.ExtensionContext) {
     vscode.commands.registerCommand('codeReader.goToDefinition', (ctx: CodeMenuContext) => ReaderPanel.navigate(ctx, 'definition')),
     vscode.commands.registerCommand('codeReader.goToImplementation', (ctx: CodeMenuContext) => ReaderPanel.navigate(ctx, 'implementation')),
     vscode.commands.registerCommand('codeReader.addComment', (ctx: LineMenuContext) => ReaderPanel.startComment(ctx)),
+    vscode.commands.registerCommand('codeReader.find', () => ReaderPanel.openSearch()),
   );
 }
 
@@ -91,6 +92,11 @@ class ReaderPanel {
     const panel = ctx && ReaderPanel.panels.get(ctx.root);
     if (!panel || !ctx) return;
     void panel.navigateTo(kind, { path: ctx.path, rev: ctx.rev, line: Number(ctx.line), character: Number(ctx.character) });
+  }
+
+  /** Ctrl+F in the active reader panel. The webview also handles the key itself; opening twice is harmless. */
+  static openSearch() {
+    for (const p of ReaderPanel.panels.values()) if (p.panel.active) p.post({ type: 'openSearch' });
   }
 
   static startComment(ctx: LineMenuContext | undefined) {

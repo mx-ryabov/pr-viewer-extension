@@ -33,6 +33,119 @@ export type DiffEntry =
   | { op: 'removed'; block: MdBlock }
   | { op: 'modified'; oldBlock: MdBlock; block: MdBlock };
 
+/** Lines shown by one click on a "5 more lines" button. */
+export const EXPAND_STEP = 5;
+
+/** Extra unchanged lines shown in one gap: below the change above it, and above the change below it. */
+export interface GapExpansion {
+  down: number;
+  up: number;
+}
+
+export interface MdContext {
+  /** Unchanged source lines to show around each change. */
+  lines: number;
+  /** Expansions by gap key (see MdGap.key). */
+  expand: ReadonlyMap<string, GapExpansion>;
+  /** New-side line ranges that must stay visible, for example lines with review comments. */
+  pinned?: readonly (readonly [number, number])[];
+}
+
+/** A run of hidden unchanged blocks. */
+export interface MdGap {
+  /** "top" for the gap before the first change, otherwise the entry index of the change above it. */
+  key: string;
+  first: number;
+  last: number;
+  /** Source lines the hidden blocks span. */
+  lines: number;
+  canDown: boolean;
+  canUp: boolean;
+}
+
+export interface PreparedDiff {
+  entries: DiffEntry[];
+  oldEnv: Record<string, unknown>;
+  newEnv: Record<string, unknown>;
+}
+
+const isChange = (e: DiffEntry) => e.op !== 'equal';
+
+/**
+ * Which entries to show. Changed blocks always show. An unchanged block shows when one of its
+ * source lines is within `ctx.lines` (plus the gap's expansion) of a change, like the context
+ * lines of a code diff. Distances use new-file line numbers; a removed block sits right after
+ * the new-side block before it. Without any change everything shows.
+ */
+export function mdVisibility(entries: readonly DiffEntry[], ctx: MdContext): { visible: boolean[]; gaps: MdGap[] } {
+  const visible = entries.map(isChange);
+  if (!visible.some(Boolean)) return { visible: entries.map(() => true), gaps: [] };
+  // New-side line range of each entry, as change boundaries.
+  const startOf: number[] = [];
+  const endOf: number[] = [];
+  let prevNewEnd = 0;
+  entries.forEach((e, i) => {
+    if (e.op === 'removed') {
+      startOf[i] = prevNewEnd + 1;
+      endOf[i] = prevNewEnd;
+    } else {
+      startOf[i] = e.block.start;
+      endOf[i] = e.block.end;
+      prevNewEnd = e.block.end;
+    }
+  });
+  const keyOf: string[] = [];
+  let prevChange: number | undefined;
+  entries.forEach((e, i) => {
+    if (isChange(e)) {
+      prevChange = i;
+      return;
+    }
+    let next = i + 1;
+    while (next < entries.length && !isChange(entries[next])) next++;
+    const key = prevChange === undefined ? 'top' : String(prevChange);
+    keyOf[i] = key;
+    const x = ctx.expand.get(key) ?? { down: 0, up: 0 };
+    const down = prevChange === undefined ? Infinity : startOf[i] - endOf[prevChange];
+    const up = next < entries.length ? startOf[next] - endOf[i] : Infinity;
+    const pinned = ctx.pinned?.some(([a, b]) => a <= endOf[i] && b >= startOf[i]) ?? false;
+    visible[i] = pinned || down <= ctx.lines + x.down || up <= ctx.lines + x.up;
+  });
+  const gaps: MdGap[] = [];
+  for (let i = 0; i < entries.length; i++) {
+    if (visible[i]) continue;
+    let last = i;
+    while (last + 1 < entries.length && !visible[last + 1]) last++;
+    gaps.push({
+      key: keyOf[i],
+      first: i,
+      last,
+      lines: endOf[last] - startOf[i] + 1,
+      canDown: keyOf[i] !== 'top',
+      canUp: last + 1 < entries.length,
+    });
+    i = last;
+  }
+  return { visible, gaps };
+}
+
+/**
+ * New expansion for one gap after a click. "down"/"up" add EXPAND_STEP lines, more if needed so
+ * at least one hidden block appears; "all" shows the whole gap.
+ */
+export function expandGap(entries: readonly DiffEntry[], ctx: MdContext, key: string, dir: 'down' | 'up' | 'all'): GapExpansion {
+  const cur = ctx.expand.get(key) ?? { down: 0, up: 0 };
+  if (dir === 'all') return { down: Infinity, up: cur.up };
+  const hiddenBefore = mdVisibility(entries, ctx).visible.filter((v) => !v).length;
+  let next = cur;
+  for (let step = EXPAND_STEP; step < 100000; step += EXPAND_STEP) {
+    next = dir === 'down' ? { ...cur, down: cur.down + step } : { ...cur, up: cur.up + step };
+    const expand = new Map(ctx.expand).set(key, next);
+    if (mdVisibility(entries, { ...ctx, expand }).visible.filter((v) => !v).length < hiddenBefore) break;
+  }
+  return next;
+}
+
 export interface MdRenderer {
   md: MarkdownIt;
   highlight?: (code: string, lang: string) => string;
@@ -170,7 +283,19 @@ function words(s: string): string[] {
   return s.match(WORD) ?? [];
 }
 
-export function similarity(a: string, b: string): number {
+export function gapHtml(g: MdGap): string {
+  const btn = (dir: string, label: string, title: string) => `<button class="btn small md-expand" data-expand="${dir}" title="${title}">${label}</button>`;
+  const n = g.lines === 1 ? '1 unchanged line' : `${g.lines} unchanged lines`;
+  return (
+    `<div class="md-gap" data-gap="${g.key}">` +
+    (g.canDown ? btn('down', `↓ ${EXPAND_STEP} lines`, `Show ${EXPAND_STEP} more lines below the change above`) : '') +
+    btn('all', `Show all`, `Show all ${n}`) +
+    (g.canUp ? btn('up', `↑ ${EXPAND_STEP} lines`, `Show ${EXPAND_STEP} more lines above the change below`) : '') +
+    `<span class="md-gap-label">${n} hidden</span></div>`
+  );
+}
+
+function similarity(a: string, b: string): number {
   const wa = words(a);
   const wb = words(b);
   if (wa.length === 0 && wb.length === 0) return 1;
@@ -267,13 +392,27 @@ export class MdDiffRenderer {
     return `<pre class="md-code-diff"${lang}><code>${body}</code></pre>`;
   }
 
-  /** Render a full rich diff. Returns HTML plus counts of changed blocks. */
-  render(oldSrc: string, newSrc: string): { html: string; changes: number } {
+  /** Split both sides into blocks and diff them. Cache the result to re-render with other context. */
+  prepare(oldSrc: string, newSrc: string): PreparedDiff {
     const oldEnv: Record<string, unknown> = {};
     const newEnv: Record<string, unknown> = {};
     const oldBlocks = splitBlocks(this.md, oldSrc, oldEnv);
     const newBlocks = splitBlocks(this.md, newSrc, newEnv);
-    const entries = diffBlocks(oldBlocks, newBlocks);
+    return { entries: diffBlocks(oldBlocks, newBlocks), oldEnv, newEnv };
+  }
+
+  /**
+   * Render a rich diff. Returns HTML plus the count of changed blocks. With `ctx`, unchanged blocks
+   * far from a change are replaced by a gap bar with expand buttons (data-gap / data-expand).
+   */
+  render(oldSrc: string, newSrc: string, ctx?: MdContext): { html: string; changes: number } {
+    return this.renderPrepared(this.prepare(oldSrc, newSrc), ctx);
+  }
+
+  renderPrepared(prepared: PreparedDiff, ctx?: MdContext): { html: string; changes: number } {
+    const { entries, oldEnv, newEnv } = prepared;
+    const vis = ctx ? mdVisibility(entries, ctx) : undefined;
+    const gapAt = new Map(vis?.gaps.map((g) => [g.first, g]));
 
     let html = '';
     let changes = 0;
@@ -283,8 +422,17 @@ export class MdDiffRenderer {
       openList = undefined;
     };
 
-    for (const e of entries) {
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i];
       const block = e.block;
+      if (vis && !vis.visible[i]) {
+        const g = gapAt.get(i);
+        if (g) {
+          closeList();
+          html += gapHtml(g);
+        }
+        continue;
+      }
       const isOld = e.op === 'removed';
       const env = isOld ? oldEnv : newEnv;
       let inner: string;
@@ -298,7 +446,9 @@ export class MdDiffRenderer {
       }
       if (e.op !== 'equal') changes++;
       // Every block carries its source line range, so review comments can anchor to it.
-      const attrs = ` data-md-side="${isOld ? 'old' : 'new'}" data-md-start="${block.start}" data-md-end="${block.end}"`;
+      // A modified block also keeps the range of the old block it replaces (search maps removed lines to it).
+      const oldAttrs = e.op === 'modified' ? ` data-md-old-start="${e.oldBlock.start}" data-md-old-end="${e.oldBlock.end}"` : '';
+      const attrs = ` data-md-side="${isOld ? 'old' : 'new'}" data-md-start="${block.start}" data-md-end="${block.end}"${oldAttrs}`;
       const cls = `md-block${e.op === 'equal' ? '' : ` md-change md-${e.op}`}`;
 
       if (block.list) {

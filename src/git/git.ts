@@ -24,7 +24,7 @@ export class Git {
   }
 
   async branches(): Promise<BranchInfo[]> {
-    const out = await this.exec(['for-each-ref', '--sort=-committerdate', '--format=%(refname)', 'refs/heads', 'refs/remotes']);
+    const out = await this.exec(['for-each-ref', '--sort=-committerdate', '--format=%(refname)%09%(committerdate:unix)', 'refs/heads', 'refs/remotes']);
     return parseBranches(out);
   }
 

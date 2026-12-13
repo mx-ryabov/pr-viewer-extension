@@ -65,6 +65,13 @@ Two esbuild bundles that talk only through `postMessage`. Every message and shar
 - Multi-line comments come from the browser text selection (`selectionRangeFor`). The quote of exactly the selected rows is cached, because `open()` only gets line numbers back after the host round trip.
 - `decorate(target)` must run after every render of a section.
 
+**Search, context, branch picker**
+- `search.ts` (Ctrl+F): matches come from the parsed diffs (`searchModel.ts`, context lines once on the new side), not the DOM, so unrendered and collapsed files count. Highlights use the CSS Custom Highlight API (`CSS.highlights`) and never change the DOM; `searchCtl.sectionRendered(path)` must run after every section render, next to `decorate`. Ctrl+F is handled in the webview and by the `codeReader.find` keybinding (`activeWebviewPanelId == 'codeReader'`), so `open()` must stay idempotent.
+- `expand.ts`: "show more lines" adds context lines from the full new file to diff2html's parsed hunks (merging hunks whose gap closes), then re-renders the section. Buttons go into the hunk header rows (left table in split view) plus a trailing `tr.cr-expand-row`.
+- Rendered Markdown hides unchanged blocks farther than `contextLines` source lines from a change (`mdVisibility`); `.md-gap[data-gap]` bars hold the expand buttons.
+- Folding must never hide a review comment: Markdown passes commented ranges as `pinned` to `mdVisibility`, and `renderCode` opens every gap that holds a commented line (`gapOfLine`), loading the file contents first.
+- `branchPicker.ts` replaces the branch `<select>`s; `branchRank.ts` ranks branches (the host sends them sorted by committer date, with `date`).
+
 ## Constraints
 
 - `engines.vscode` is `^1.100.0` and `@types/vscode` is pinned to `1.100.0` so the extension installs in Cursor. Do not use newer VS Code APIs.

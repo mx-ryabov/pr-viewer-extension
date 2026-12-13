@@ -106,6 +106,105 @@ select {
   max-width: none;
 }
 
+/* ------------------------------------------------------------ branch picker */
+.branch-picker {
+  position: relative;
+}
+
+.branch-input {
+  width: 220px;
+  box-sizing: border-box;
+  background: var(--vscode-input-background);
+  border: 1px solid var(--vscode-input-border, var(--vscode-dropdown-border, var(--border)));
+  color: var(--vscode-input-foreground);
+  padding: 3px 6px;
+  border-radius: 2px;
+  outline: none;
+}
+
+.branch-input:focus {
+  border-color: var(--vscode-focusBorder);
+}
+
+.branch-list {
+  position: absolute;
+  top: calc(100% + 2px);
+  left: 0;
+  z-index: 50;
+  min-width: 100%;
+  width: max-content;
+  max-width: min(560px, 90vw);
+  max-height: 360px;
+  overflow-y: auto;
+  background: var(--vscode-quickInput-background, var(--vscode-dropdown-background));
+  color: var(--vscode-quickInput-foreground, var(--vscode-dropdown-foreground));
+  border: 1px solid var(--vscode-widget-border, var(--vscode-dropdown-border, var(--border)));
+  border-radius: 3px;
+  box-shadow: 0 4px 12px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.35));
+  padding: 2px 0;
+}
+
+.branch-list-head,
+.branch-empty {
+  padding: 4px 10px;
+  color: var(--muted);
+  font-size: 0.9em;
+}
+
+.branch-empty {
+  white-space: normal;
+  max-width: 320px;
+}
+
+.branch-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 10px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.branch-option.active {
+  background: var(--vscode-quickInputList-focusBackground, var(--vscode-list-activeSelectionBackground));
+  color: var(--vscode-quickInputList-focusForeground, var(--vscode-list-activeSelectionForeground));
+}
+
+.branch-option.current .branch-name::before {
+  content: '✓ ';
+}
+
+.branch-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.branch-name b {
+  color: var(--vscode-list-highlightForeground, inherit);
+}
+
+.branch-tag {
+  font-size: 0.8em;
+  padding: 0 5px;
+  border-radius: 8px;
+  background: var(--vscode-badge-background);
+  color: var(--vscode-badge-foreground);
+}
+
+.branch-date {
+  color: var(--muted);
+  font-size: 0.9em;
+  min-width: 80px;
+  text-align: right;
+}
+
+.branch-option.active .branch-date {
+  color: inherit;
+  opacity: 0.8;
+}
+
 .btn {
   background: var(--vscode-button-secondaryBackground);
   color: var(--vscode-button-secondaryForeground);
@@ -246,6 +345,7 @@ select:focus,
   min-width: 0;
   display: flex;
   flex-direction: column;
+  position: relative;
 }
 
 .content {
@@ -1038,4 +1138,136 @@ tr.cr-range > td:last-child {
 .markdown-body .cr-range {
   outline: 1px dashed var(--vscode-focusBorder);
   outline-offset: 2px;
+}
+
+/* ------------------------------------------------------------ search (Ctrl+F) */
+.search-bar {
+  position: absolute;
+  top: 4px;
+  right: 20px;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+  color: var(--vscode-editorWidget-foreground, var(--vscode-foreground));
+  border: 1px solid var(--vscode-editorWidget-border, var(--vscode-widget-border, var(--border)));
+  border-radius: 4px;
+  box-shadow: 0 2px 8px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.35));
+}
+
+.search-bar[hidden] {
+  display: none;
+}
+
+.search-input {
+  width: 240px;
+  background: var(--vscode-input-background);
+  color: var(--vscode-input-foreground);
+  border: 1px solid var(--vscode-input-border, transparent);
+  border-radius: 2px;
+  padding: 3px 6px;
+  outline: none;
+}
+
+.search-input:focus {
+  border-color: var(--vscode-focusBorder);
+}
+
+.search-bar.no-results .search-input {
+  border-color: var(--vscode-inputValidation-errorBorder, #be1100);
+}
+
+.search-opt {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  padding: 1px 4px;
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 0.9em;
+}
+
+.search-opt.active {
+  color: var(--vscode-inputOption-activeForeground, var(--vscode-foreground));
+  background: var(--vscode-inputOption-activeBackground, rgba(0, 120, 212, 0.4));
+  border-color: var(--vscode-inputOption-activeBorder, transparent);
+}
+
+.search-count {
+  min-width: 72px;
+  font-size: 0.9em;
+  color: var(--muted);
+  text-align: center;
+  white-space: nowrap;
+}
+
+.search-bar.no-results .search-count {
+  color: var(--vscode-errorForeground, #f48771);
+}
+
+::highlight(cr-search) {
+  background-color: var(--vscode-editor-findMatchHighlightBackground, rgba(234, 92, 0, 0.33));
+}
+
+::highlight(cr-search-current) {
+  background-color: var(--vscode-editor-findMatchBackground, rgba(255, 150, 50, 0.75));
+}
+
+.cr-search-block {
+  outline: 2px solid var(--vscode-editor-findMatchBorder, var(--vscode-focusBorder));
+  outline-offset: 2px;
+}
+
+.tree-row .search-hits {
+  font-size: 0.8em;
+  padding: 0 5px;
+  border-radius: 8px;
+  background: var(--vscode-editor-findMatchHighlightBackground, rgba(234, 92, 0, 0.33));
+  color: var(--vscode-foreground);
+  margin-left: 4px;
+}
+
+/* ------------------------------------------------------------ expand hidden lines */
+.cr-expand {
+  display: inline-flex;
+  gap: 4px;
+  margin-right: 10px;
+  vertical-align: baseline;
+}
+
+.cr-exp-btn,
+.md-expand {
+  font-size: 0.85em;
+  line-height: 1.3;
+  padding: 0 6px;
+  border-radius: 3px;
+  border: 1px solid var(--vscode-button-border, transparent);
+  background: var(--vscode-button-secondaryBackground);
+  color: var(--vscode-button-secondaryForeground);
+  cursor: pointer;
+  font-family: var(--vscode-font-family, system-ui, sans-serif);
+}
+
+.cr-exp-btn:hover,
+.md-expand:hover {
+  background: var(--vscode-button-secondaryHoverBackground);
+}
+
+.md-gap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 10px 0;
+  padding: 4px 8px;
+  border-radius: 3px;
+  background: var(--vscode-diffEditor-unchangedRegionBackground, var(--vscode-editorWidget-background, rgba(128, 128, 128, 0.12)));
+  border: 1px dashed var(--border);
+}
+
+.md-gap-label {
+  color: var(--muted);
+  font-size: 0.85em;
+  margin-left: 4px;
 }

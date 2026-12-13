@@ -42,6 +42,7 @@ const vscode = {
           this._html = v;
         },
       },
+      active: true,
       onDidDispose: () => ({ dispose() {} }),
       reveal() {},
     }),
@@ -118,6 +119,11 @@ Module._load = function (request, ...rest) {
   assert.deepEqual(posted.at(-1), { type: 'startComment', filePath: 'src/utils/math.ts', side: 'new', line: 5 });
   await commands['codeReader.addComment']({ root: repo, commentFile: 'src/utils/math.ts', commentSide: 'new', commentLine: '5', commentEndLine: '7' });
   assert.deepEqual(posted.at(-1), { type: 'startComment', filePath: 'src/utils/math.ts', side: 'new', line: 5, endLine: 7 });
+  // Ctrl+F keybinding: the command opens the search bar in the active reader panel.
+  posted.length = 0;
+  await commands['codeReader.find']();
+  assert.ok(posted.some((m) => m.type === 'openSearch'), 'openSearch posted');
+
   console.log('host smoke test passed');
 })().catch((e) => {
   console.error(e);

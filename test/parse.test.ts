@@ -48,6 +48,14 @@ test('parseBranches skips remote HEAD', () => {
   ]);
 });
 
+test('parseBranches reads the committer date after a tab', () => {
+  const b = parseBranches('refs/heads/main\t1700000000\nrefs/remotes/origin/HEAD\t1700000000\nrefs/remotes/origin/x\t1600000000\n');
+  assert.deepEqual(b, [
+    { name: 'main', remote: false, date: 1700000000 },
+    { name: 'origin/x', remote: true, date: 1600000000 },
+  ]);
+});
+
 test('pickDefaultBase prefers origin HEAD, then main', () => {
   const b = parseBranches('refs/heads/main\nrefs/heads/feat\nrefs/remotes/origin/develop\n');
   assert.equal(pickDefaultBase(b, 'origin/develop', 'feat'), 'origin/develop');

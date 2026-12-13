@@ -94,14 +94,17 @@ export function parseLog(out: string): CommitInfo[] {
 export function parseBranches(out: string): BranchInfo[] {
   const branches: BranchInfo[] = [];
   for (const line of out.split('\n')) {
-    const ref = line.trim();
+    // "<refname>\t<committer date, unix seconds>". Ref names cannot contain tabs.
+    const [ref, dateText] = line.trim().split('\t');
     if (!ref) continue;
+    const date = Number(dateText) || undefined;
+    const info = (name: string, remote: boolean): BranchInfo => (date ? { name, remote, date } : { name, remote });
     if (ref.startsWith('refs/heads/')) {
-      branches.push({ name: ref.slice('refs/heads/'.length), remote: false });
+      branches.push(info(ref.slice('refs/heads/'.length), false));
     } else if (ref.startsWith('refs/remotes/')) {
       const name = ref.slice('refs/remotes/'.length);
       if (name.endsWith('/HEAD')) continue;
-      branches.push({ name, remote: true });
+      branches.push(info(name, true));
     }
   }
   return branches;

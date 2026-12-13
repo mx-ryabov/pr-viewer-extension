@@ -63,7 +63,10 @@ export function sub(a: number, b: number) {
 EOF
 echo "old notes" > notes.txt
 echo "to be removed" > obsolete.md
-printf 'line1\nline2\nline3\n' > "docs/user guide/intro.txt"
+# Long enough for hidden context between and after hunks (expand buttons).
+seq -f 'line%g' 1 40 > "docs/user guide/intro.txt"
+# A long unchanged tail with one far change (commit 2), for Markdown context gaps.
+for i in $(seq 1 15); do printf '\nNote %s.\n' "$i" >> README.md; done
 git add -A && git commit -qm "Initial commit"
 
 git checkout -qb feature/reader
@@ -119,12 +122,15 @@ Open a PR. Keep commits small.
 
 MIT
 EOF
+for i in $(seq 1 15); do
+  if [ "$i" = 12 ]; then printf '\nNote twelve.\n' >> README.md; else printf '\nNote %s.\n' "$i" >> README.md; fi
+done
 git commit -qam "Update README"
 
 # commit 3: delete, binary, path with a space, new markdown file
 git rm -q obsolete.md
 printf '\x89PNG\r\n\x1a\n\x00\x00\x00binary' > logo.png
-printf 'line1\nline2 changed\nline3\nline4\n' > "docs/user guide/intro.txt"
+seq -f 'line%g' 1 40 | sed -e 's/^line2$/line2 changed/' -e 's/^line25$/line25 changed/' > "docs/user guide/intro.txt"
 cat > docs/CHANGELOG.md <<'EOF'
 # Changelog
 

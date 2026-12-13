@@ -14,12 +14,15 @@ import type {
   WebviewMessage,
 } from '../shared/protocol';
 import { h, icons, svg } from './dom';
-import { createMarkdown, MdDiffRenderer } from './mdDiff';
+import { createMarkdown, EXPAND_STEP, expandGap, MdDiffRenderer, type GapExpansion, type PreparedDiff } from './mdDiff';
+import { expandDiff, gapOfLine, splitLines, type CodeGap, type ExpandedDiff } from './expand';
 import { buildTree, flattenTree, type TreeNode } from './tree';
 import { createHost } from './host';
 import { installCodeNav, type LinePosition, type Side } from './codeNav';
 import { CommentsController, type CommentTarget } from './comments';
 import { formatComments } from '../shared/comments';
+import { BranchPicker } from './branchPicker';
+import { SearchController } from './search';
 
 type ViewMode = 'line-by-line' | 'side-by-side';
 
@@ -73,8 +76,8 @@ const post = (m: WebviewMessage) => host.postMessage(m);
 // ---------------------------------------------------------------- layout
 
 const app = document.getElementById('app')!;
-const baseSelect = h('select', { class: 'branch-select', title: 'Base branch (destination)' });
-const targetSelect = h('select', { class: 'branch-select', title: 'Target branch (source)' });
+const basePicker = new BranchPicker('Base branch (destination). Type to search; Enter also accepts a tag or commit SHA.', () => branches, () => onSelectionChange(true));
+const targetPicker = new BranchPicker('Target branch (source). Type to search; Enter also accepts a tag or commit SHA.', () => branches, () => onSelectionChange(true));
 const commitSelect = h('select', { class: 'commit-select', title: 'Show all changes or a single commit' });
 const unifiedBtn = h('button', { class: 'seg-btn', title: 'Unified (inline) diff' }, 'Unified');
 const splitBtn = h('button', { class: 'seg-btn', title: 'Side-by-side diff' }, 'Split');
@@ -103,11 +106,12 @@ app.append(
     'header',
     { class: 'toolbar' },
     repoLabel,
-    h('label', { class: 'field' }, h('span', {}, 'Target'), targetSelect),
+    h('div', { class: 'field' }, h('span', {}, 'Target'), targetPicker.el),
     h('span', { class: 'arrow' }, '→'),
-    h('label', { class: 'field' }, h('span', {}, 'Base'), baseSelect),
+    h('div', { class: 'field' }, h('span', {}, 'Base'), basePicker.el),
     h('label', { class: 'field grow' }, h('span', {}, 'Commit'), commitSelect),
     h('div', { class: 'spacer' }),
+    h('button', { class: 'btn', title: 'Search in all diffs (Ctrl+F)', onclick: () => searchCtl.open(selectedText()) }, 'Search'),
     copyCommentsBtn,
     clearCommentsBtn,
     modeToggle,
@@ -138,17 +142,16 @@ unifiedBtn.addEventListener('click', () => setViewMode('line-by-line'));
 splitBtn.addEventListener('click', () => setViewMode('side-by-side'));
 
 const onSelectionChange = (resetCommit: boolean) => {
-  selection = { base: baseSelect.value, target: targetSelect.value, commit: resetCommit ? '' : commitSelect.value };
+  selection = { base: basePicker.value, target: targetPicker.value, commit: resetCommit ? '' : commitSelect.value };
   post({ type: 'select', selection });
 };
-baseSelect.addEventListener('change', () => onSelectionChange(true));
-targetSelect.addEventListener('change', () => onSelectionChange(true));
 commitSelect.addEventListener('change', () => onSelectionChange(false));
 
 filterInput.addEventListener('input', () => {
   filterText = filterInput.value.trim().toLowerCase();
   renderTree();
   for (const [p, s] of sections) s.el.hidden = !matchesFilter(p);
+  searchCtl.refresh();
 });
 
 // Sidebar resize
@@ -166,6 +169,30 @@ resizer.addEventListener('pointerdown', (e) => {
   resizer.addEventListener('pointermove', move);
   resizer.addEventListener('pointerup', up);
 });
+
+// Keyboard: Ctrl+F = search, F3 / Shift+F3 = next / previous match. The reader panel also has a
+// VS Code keybinding for Ctrl+F (codeReader.find), so the workbench does not handle it too.
+document.addEventListener(
+  'keydown',
+  (e) => {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'f') {
+      e.preventDefault();
+      searchCtl.open(selectedText());
+    } else if (e.key === 'F3' && searchCtl.isOpen) {
+      e.preventDefault();
+      searchCtl.step(e.shiftKey ? -1 : 1);
+    }
+  },
+  true,
+);
+
+/** Selected text to start a search with: one line of text inside the diffs. */
+function selectedText(): string | undefined {
+  const sel = window.getSelection();
+  const text = sel?.toString().trim() ?? '';
+  if (!text || text.length > 200 || text.includes('\n') || !sel?.anchorNode || !content.contains(sel.anchorNode)) return undefined;
+  return text;
+}
 
 // Keyboard: j / k = next / previous file
 document.addEventListener('keydown', (e) => {
@@ -210,6 +237,9 @@ window.addEventListener('message', (event) => {
       commentsCtl.setAll(msg.comments);
       for (const s of sections.values()) commentsCtl.decorate(s.commentTarget);
       break;
+    case 'openSearch':
+      searchCtl.open(selectedText());
+      break;
     case 'startComment':
       commentsCtl.openFromHost(msg.filePath, { side: msg.side, line: msg.line, endLine: msg.endLine });
       break;
@@ -227,21 +257,10 @@ function showStatus(text: string, kind: 'loading' | 'error' | '' = '') {
 }
 
 function fillBranchSelects() {
-  for (const [select, value] of [
-    [baseSelect, selection.base],
-    [targetSelect, selection.target],
-  ] as const) {
-    select.replaceChildren();
-    const local = h('optgroup', { label: 'Local' });
-    const remote = h('optgroup', { label: 'Remote' });
-    for (const b of [...branches].sort((a, c) => a.name.localeCompare(c.name))) {
-      (b.remote ? remote : local).append(h('option', { value: b.name }, b.name));
-    }
-    if (local.children.length) select.append(local);
-    if (remote.children.length) select.append(remote);
-    if (!branches.some((b) => b.name === value) && value) select.prepend(h('option', { value }, value));
-    select.value = value;
-  }
+  basePicker.value = selection.base;
+  targetPicker.value = selection.target;
+  basePicker.refresh();
+  targetPicker.refresh();
 }
 
 function fillCommitSelect(result: ComparisonResult) {
@@ -259,8 +278,8 @@ function fillCommitSelect(result: ComparisonResult) {
 function setComparison(result: ComparisonResult) {
   comparison = result;
   selection = result.selection;
-  baseSelect.value = selection.base;
-  targetSelect.value = selection.target;
+  basePicker.value = selection.base;
+  targetPicker.value = selection.target;
   fillCommitSelect(result);
 
   diffFiles = new Map();
@@ -301,6 +320,7 @@ function setComparison(result: ComparisonResult) {
     s.el.hidden = !matchesFilter(file.path);
   }
   activePath = orderedFiles[0]?.path ?? '';
+  searchCtl.refresh();
   renderTree();
   updateViewedCount();
 }
@@ -332,6 +352,19 @@ const commentsCtl = new CommentsController(
     renderTree();
   },
 );
+
+const searchCtl = new SearchController({
+  scroller: content,
+  files: () => orderedFiles.filter((f) => matchesFilter(f.path)).map((f) => ({ path: f.path, diff: sections.get(f.path)?.diff })),
+  section: (path) => {
+    const s = sections.get(path);
+    return s && { target: s.commentTarget, reveal: () => s.reveal() };
+  },
+  activePath: () => activePath,
+  setActive: (path) => setActive(path),
+  changed: () => renderTree(),
+});
+app.querySelector('.content-wrap')!.append(searchCtl.el);
 
 function updateCommentsButtons() {
   const n = commentsCtl.all().length;
@@ -452,6 +485,7 @@ function renderNodes(nodes: TreeNode[], depth: number): HTMLElement {
         h('span', { class: `badge s-${f.status}` }, f.status),
         h('span', { class: 'name' }, n.name),
         commentsCtl.countFor(f.path) ? h('span', { class: 'comment-count', title: 'Review comments' }, `💬${commentsCtl.countFor(f.path)}`) : null,
+        searchCtl.countFor(f.path) ? h('span', { class: 'search-hits', title: 'Search matches' }, String(searchCtl.countFor(f.path))) : null,
         h('span', { class: 'counts' }, f.binary ? 'bin' : `+${f.additions} −${f.deletions}`),
         isViewed ? h('span', { class: 'check', title: 'Viewed' }, '✓') : null,
       );
@@ -515,6 +549,22 @@ const lazyObserver = new IntersectionObserver(
   { root: content, rootMargin: '1200px 0px' },
 );
 
+/** Buttons for one hidden gap of a code diff. */
+function expandButtons(g: CodeGap): HTMLElement {
+  const wrap = h('span', { class: 'cr-expand', 'data-gap': String(g.index) });
+  const btn = (dir: string, label: string, title: string) => h('button', { class: 'cr-exp-btn', 'data-expand': dir, title }, label);
+  const r = g.remaining;
+  const lines = (n: number) => `${n} line${n === 1 ? '' : 's'}`;
+  if (r !== undefined && r <= EXPAND_STEP) {
+    wrap.append(btn('all', `↕ Show ${lines(r)}`, `Show the ${lines(r)} hidden here`));
+    return wrap;
+  }
+  if (g.canDown) wrap.append(btn('down', `↓ ${EXPAND_STEP} lines`, `Show ${EXPAND_STEP} more lines below the change above`));
+  if (r !== undefined) wrap.append(btn('all', `Show all ${r}`, `Show all ${lines(r)} hidden here`));
+  if (g.canUp) wrap.append(btn('up', `↑ ${EXPAND_STEP} lines`, `Show ${EXPAND_STEP} more lines above the change below`));
+  return wrap;
+}
+
 function hashString(s: string): string {
   let h1 = 0x811c9dc5;
   for (let i = 0; i < s.length; i++) {
@@ -532,16 +582,30 @@ class FileSection {
   private rendered = false;
   private forceLarge = false;
   collapsed = false;
-  private readonly diffFile?: DiffFile;
+  /** The file's diff from the patch. */
+  private readonly baseDiff?: DiffFile;
+  /** The rendered code diff, with expanded context lines. */
+  private viewDiff?: DiffFile;
   private readonly hash: string;
-  private mdCache?: { oldText: string; newText: string };
+  /** Full old and new file text: rendered Markdown, comment quotes and expanding code context. */
+  private contents?: { oldText: string; newText: string };
+  private contentsPromise?: Promise<{ oldText: string; newText: string }>;
+  private mdPrepared?: PreparedDiff;
+  /** Expanded context per gap, kept while the comparison is shown (also across Unified/Split). */
+  private readonly codeExpand = new Map<number, GapExpansion>();
+  private readonly mdExpand = new Map<string, GapExpansion>();
+
+  /** The diff search runs on: the rendered one, so expanded lines are searchable too. */
+  get diff(): DiffFile | undefined {
+    return this.viewDiff ?? this.baseDiff;
+  }
 
   constructor(
     private readonly file: ChangedFile,
     private readonly result: ComparisonResult,
   ) {
-    this.diffFile = diffFiles.get(file.path) ?? (file.oldPath ? diffFiles.get(file.oldPath) : undefined);
-    this.hash = hashString(JSON.stringify(this.diffFile?.blocks.map((b) => b.lines.map((l) => l.content)) ?? file.status));
+    this.baseDiff = diffFiles.get(file.path) ?? (file.oldPath ? diffFiles.get(file.oldPath) : undefined);
+    this.hash = hashString(JSON.stringify(this.baseDiff?.blocks.map((b) => b.lines.map((l) => l.content)) ?? file.status));
 
     this.viewedBox = h('input', { type: 'checkbox', title: 'Mark as viewed' });
     this.viewedBox.checked = this.isViewed();
@@ -602,6 +666,14 @@ class FileSection {
     header.addEventListener('click', () => this.setCollapsed(!this.collapsed));
 
     this.body = h('div', { class: 'file-body' }, h('div', { class: 'placeholder' }, 'Loading…'));
+    // "Show more lines" buttons in code hunk headers and Markdown gaps.
+    this.body.addEventListener('click', (e) => {
+      const btn = (e.target as Element).closest<HTMLElement>('[data-expand]');
+      const key = btn?.closest<HTMLElement>('[data-gap]')?.dataset.gap;
+      if (!btn || key === undefined) return;
+      e.stopPropagation();
+      void this.expand(key, btn.dataset.expand as 'down' | 'up' | 'all');
+    });
     this.el = h('section', { class: 'file-section', id: `file-${hashString(file.path)}` }, header, this.body);
     this.el.__section = this;
     this.updateMdToggle();
@@ -618,7 +690,7 @@ class FileSection {
       toRev: this.result.toRev,
       diffRoot: () => this.body.querySelector<HTMLElement>('.d2h-target'),
       mdRoot: () => this.body.querySelector<HTMLElement>('article.markdown-body'),
-      sourceText: (side) => (side === 'old' ? this.mdCache?.oldText : this.mdCache?.newText),
+      sourceText: (side) => (side === 'old' ? this.contents?.oldText : this.contents?.newText),
     });
   }
 
@@ -673,17 +745,31 @@ class FileSection {
     return r.bottom > -1500 && r.top < window.innerHeight + 1500;
   }
 
-  ensureRendered() {
-    if (this.rendered || this.collapsed) return;
+  /** Expand and render, also a large diff that is hidden by default. Used by search. */
+  reveal(): Promise<void> {
+    if (this.collapsed) this.setCollapsed(false);
+    if (!this.forceLarge && this.file.additions + this.file.deletions > settings.largeFileLineLimit && !this.showRich) {
+      this.forceLarge = true;
+      this.rendered = false;
+    }
+    return this.ensureRendered();
+  }
+
+  private renderPromise: Promise<void> = Promise.resolve();
+
+  /** Render once. The promise settles when the content is in the DOM (Markdown loads file contents first). */
+  ensureRendered(): Promise<void> {
+    if (this.rendered || this.collapsed) return this.renderPromise;
     this.rendered = true;
+    this.renderPromise = Promise.resolve();
     const f = this.file;
     if (f.binary) {
       this.body.replaceChildren(h('div', { class: 'placeholder' }, 'Binary file changed.'));
-      return;
+      return this.renderPromise;
     }
     if (this.showRich) {
-      void this.renderMarkdown();
-      return;
+      this.renderPromise = this.renderMarkdown();
+      return this.renderPromise;
     }
     const lines = f.additions + f.deletions;
     if (lines > settings.largeFileLineLimit && !this.forceLarge) {
@@ -694,13 +780,65 @@ class FileSection {
         this.ensureRendered();
       });
       this.body.replaceChildren(h('div', { class: 'placeholder' }, 'Large diff hidden. ', btn));
-      return;
+      return this.renderPromise;
     }
     this.renderCode();
+    return this.renderPromise;
+  }
+
+  private loadContents(): Promise<{ oldText: string; newText: string }> {
+    this.contentsPromise ??= new Promise<{ oldText: string; newText: string }>((resolve) => {
+      const requestId = ++requestSeq;
+      pending.set(requestId, resolve);
+      post({ type: 'fileContents', requestId, fromRev: this.result.fromRev, toRev: this.result.toRev, path: this.file.path, oldPath: this.file.oldPath });
+    }).then((c) => (this.contents = c));
+    return this.contentsPromise;
+  }
+
+  private async expand(key: string, dir: 'down' | 'up' | 'all') {
+    if (this.showRich) {
+      if (!this.mdPrepared) return;
+      this.mdExpand.set(key, expandGap(this.mdPrepared.entries, this.mdContext(), key, dir));
+      this.drawMarkdown();
+    } else {
+      await this.loadContents();
+      const i = Number(key);
+      const x = this.codeExpand.get(i) ?? { down: 0, up: 0 };
+      this.codeExpand.set(i, dir === 'all' ? { down: Infinity, up: Infinity } : dir === 'down' ? { ...x, down: x.down + EXPAND_STEP } : { ...x, up: x.up + EXPAND_STEP });
+      this.renderCode();
+    }
+    searchCtl.refresh();
+  }
+
+  /** Added and deleted files show the whole file already. */
+  private get canExpand() {
+    return this.file.status !== 'A' && this.file.status !== 'D';
+  }
+
+  /** New-side line ranges of this view's comments. Folding never hides them. */
+  private commentedRanges(): [number, number][] {
+    return commentsCtl
+      .all()
+      .filter((c) => c.filePath === this.file.path && c.side === 'new' && c.rev === this.result.toRev)
+      .map((c) => [c.line, c.endLine ?? c.line]);
   }
 
   private renderCode() {
-    const df = this.diffFile;
+    const base = this.baseDiff;
+    // Open the gaps that hold commented lines (lines expanded earlier are folded again after a reload).
+    if (base?.blocks.length && this.canExpand) {
+      const hidden = new Set(this.commentedRanges().flatMap(([a, b]) => [gapOfLine(base, a), gapOfLine(base, b)]).filter((g): g is number => g !== undefined));
+      const open = [...hidden].filter((g) => (this.codeExpand.get(g)?.down ?? 0) !== Infinity);
+      if (open.length && this.contents) open.forEach((g) => this.codeExpand.set(g, { down: Infinity, up: Infinity }));
+      else if (open.length) {
+        void this.loadContents().then(() => {
+          if (this.rendered && !this.showRich && this.body.isConnected) this.renderCode();
+        });
+      }
+    }
+    const exp = base && base.blocks.length ? expandDiff(base, this.contents && splitLines(this.contents.newText), this.codeExpand) : undefined;
+    this.viewDiff = exp?.diff;
+    const df = this.viewDiff;
     if (!df || df.blocks.length === 0) {
       const text =
         this.file.status === 'R' ? 'File renamed without changes.' : this.file.status === 'A' ? 'Empty file added.' : this.file.status === 'D' ? 'Empty file deleted.' : 'No content changes (mode change only).';
@@ -727,29 +865,63 @@ class FileSection {
       hljs,
     );
     ui.draw();
+    if (exp && this.canExpand) {
+      this.addExpandControls(target, exp);
+      // The gap after the last hunk needs the file length.
+      if (exp.trailing.remaining === undefined) {
+        void this.loadContents().then((c) => {
+          if (target.isConnected) this.addTrailingRow(target, expandDiff(base!, splitLines(c.newText), this.codeExpand).trailing);
+        });
+      }
+    }
     commentsCtl.decorate(this.commentTarget);
+    searchCtl.sectionRendered(this.file.path);
+  }
+
+  private addExpandControls(target: HTMLElement, exp: ExpandedDiff) {
+    const tbody = target.querySelector('tbody');
+    if (!tbody) return;
+    // One header row per hunk. In split view the buttons go into the left table only.
+    const headers = [...tbody.rows].filter((r) => r.cells[1]?.classList.contains('d2h-info'));
+    headers.forEach((row, j) => {
+      const g = exp.gaps[j];
+      if (g && g.remaining !== 0) (row.cells[1].firstElementChild ?? row.cells[1]).prepend(expandButtons(g));
+    });
+    this.addTrailingRow(target, exp.trailing);
+  }
+
+  private addTrailingRow(target: HTMLElement, g: CodeGap) {
+    if (!g.remaining || target.querySelector('.cr-expand-row')) return;
+    const sample = target.querySelector('tbody tr td.d2h-info')?.parentElement as HTMLTableRowElement | undefined;
+    const numCls = sample?.cells[0]?.className ?? 'd2h-code-linenumber d2h-info';
+    const lineCls = sample?.cells[1]?.firstElementChild?.className ?? 'd2h-code-line';
+    target.querySelectorAll('tbody').forEach((tb, k) => {
+      const line = h('div', { class: lineCls }, k === 0 ? expandButtons(g) : '\u00a0');
+      tb.append(h('tr', { class: 'cr-expand-row' }, h('td', { class: numCls }), h('td', { class: 'd2h-info' }, line)));
+    });
+  }
+
+  private mdContext() {
+    return { lines: settings.contextLines, expand: this.mdExpand, pinned: this.commentedRanges() };
   }
 
   private async renderMarkdown() {
     this.body.replaceChildren(h('div', { class: 'placeholder' }, 'Rendering…'));
-    if (!this.mdCache) {
-      const requestId = ++requestSeq;
-      this.mdCache = await new Promise((resolve) => {
-        pending.set(requestId, resolve);
-        post({
-          type: 'fileContents',
-          requestId,
-          fromRev: this.result.fromRev,
-          toRev: this.result.toRev,
-          path: this.file.path,
-          oldPath: this.file.oldPath,
-        });
-      });
-    }
+    const { oldText, newText } = await this.loadContents();
     if (!this.showRich) return; // toggled while loading
-    const { oldText, newText } = this.mdCache!;
+    this.viewDiff = undefined;
     try {
-      const { html, changes } = mdRenderer.render(oldText, newText);
+      this.mdPrepared ??= mdRenderer.prepare(oldText, newText);
+    } catch (e) {
+      this.body.replaceChildren(h('div', { class: 'placeholder error' }, `Markdown render failed: ${String(e)}`));
+      return;
+    }
+    this.drawMarkdown();
+  }
+
+  private drawMarkdown() {
+    try {
+      const { html, changes } = mdRenderer.renderPrepared(this.mdPrepared!, this.mdContext());
       const note =
         changes === 0 && this.file.status !== 'A'
           ? h('div', { class: 'md-note' }, 'No rendered changes (only whitespace or formatting). Use "Raw diff" to see the text diff.')
@@ -758,6 +930,7 @@ class FileSection {
       article.innerHTML = html;
       this.body.replaceChildren(...[note, article].filter((x): x is HTMLElement => !!x));
       commentsCtl.decorate(this.commentTarget);
+      searchCtl.sectionRendered(this.file.path);
     } catch (e) {
       this.body.replaceChildren(h('div', { class: 'placeholder error' }, `Markdown render failed: ${String(e)}`));
     }

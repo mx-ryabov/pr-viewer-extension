@@ -21,7 +21,7 @@ async function main() {
   const contents: Record<string, string> = {};
   const addContents = async (fromRev: string, toRev: string, files: typeof all.files) => {
     for (const f of files) {
-      if (!/\.(md|markdown)$/i.test(f.path)) continue;
+      if (f.binary) continue;
       contents[`${fromRev}:${f.oldPath ?? f.path}`] = await git.show(fromRev, f.oldPath ?? f.path);
       contents[`${toRev}:${f.path}`] = await git.show(toRev, f.path);
     }

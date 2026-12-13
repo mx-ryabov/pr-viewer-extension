@@ -25,6 +25,8 @@ export interface CommitInfo {
 export interface BranchInfo {
   name: string;
   remote: boolean;
+  /** Committer date of the branch tip, in Unix seconds. */
+  date?: number;
 }
 
 export interface Selection {
@@ -129,5 +131,6 @@ export type HostMessage =
   | { type: 'comments'; comments: ReviewComment[] }
   | { type: 'startComment'; filePath: string; side: 'old' | 'new'; line: number; endLine?: number }
   | { type: 'branches'; branches: BranchInfo[] }
+  | { type: 'openSearch' }
   | { type: 'error'; text: string }
   | { type: 'fileContents'; requestId: number; oldText: string; newText: string };
