@@ -142,8 +142,8 @@ export interface CodeNavHandlers {
   onNavigate(pos: LinePosition): void;
   /** Data for VS Code's native webview context menu, or undefined to hide the code commands. */
   contextFor(pos: LinePosition): Record<string, string | number> | undefined;
-  /** Context-menu data for a whole line ("Add Comment"), or undefined to hide it. */
-  lineContextFor(anchor: LineAnchor): Record<string, string | number> | undefined;
+  /** Context-menu data for a whole line ("Add Comment"), or undefined to hide it. `clicked` is the row under the mouse. */
+  lineContextFor(anchor: LineAnchor, clicked: HTMLTableRowElement): Record<string, string | number> | undefined;
 }
 
 type HighlightRegistry = { set(name: string, h: unknown): void; delete(name: string): void };
@@ -218,7 +218,7 @@ export function installCodeNav(root: HTMLElement, handlers: CodeNavHandlers) {
       const nav = pos?.word ? handlers.contextFor(pos) : undefined;
       if (nav) Object.assign(ctx, { webviewSection: 'code' }, nav);
       const anchor = anchorFromRow(tr);
-      const line = anchor && handlers.lineContextFor(anchor);
+      const line = anchor && handlers.lineContextFor(anchor, tr);
       if (line) Object.assign(ctx, { codeReaderLine: true }, line);
       if (Object.keys(ctx).length) tr.dataset.vscodeContext = JSON.stringify(ctx);
     },

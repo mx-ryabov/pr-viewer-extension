@@ -60,7 +60,18 @@ Why was subtraction removed?
   ```
 
   Blocks of more than 8 lines are cut with `> …`. A removed block gets `(removed)`.
-- Rendered and Raw views share comments. A Raw-view comment shows under the rendered block that contains its line. A rendered-view comment shows in Raw view on the block's first line, if that line is part of the diff.
+- **Several lines at once:** select text across rows (or across Markdown blocks), then right-click inside the selection and pick **Add Comment…**, or click the **+** on one of the selected rows. The comment covers the range and quotes every selected line. The range uses new-file line numbers, unless only removed lines are selected. When removed and added lines are mixed, each quoted line starts with `-`, `+` or a space:
+
+  ```
+  src/utils/math.ts:5-7
+  > - export function sub(a: number, b: number) {
+  > + export function multiply(a: number, b: number): number {
+  >   }
+  Range comment
+  ```
+
+  While you write, the covered rows are highlighted. The comment shows under the last row of the range. A right-click outside the selection gives a normal one-line comment.
+- Rendered and Raw views share comments. A comment shows under the rendered block, or the Raw row, that holds the last line of its range.
 
 ## Limits
 

@@ -1,7 +1,8 @@
 // Personal review comments: the popup editor, inline display and the hover "+" button.
-// Two kinds of anchors: diff2html code rows (one line) and rendered Markdown blocks (a line range).
+// Two kinds of anchors: diff2html code rows and rendered Markdown blocks. A comment covers one line
+// or a line range (several selected rows, or a Markdown block / several selected blocks).
 import type { ReviewComment, WebviewMessage } from '../shared/protocol';
-import { anchorFromRow, findRow, pairedRow, type Side } from './codeNav';
+import { anchorFromRow, findRow, pairedRow, rowSideLine, type Side } from './codeNav';
 import { h } from './dom';
 
 /** What the comments UI needs to know about one file section. */
@@ -18,47 +19,141 @@ export interface CommentTarget {
   sourceText(side: Side): string | undefined;
 }
 
+/** Lines a new comment covers. */
+export interface LineRange {
+  side: Side;
+  line: number;
+  /** Last line, only when the range spans more than one line. */
+  endLine?: number;
+}
+
+// ------------------------------------------------------------ Markdown blocks
+
 /** A rendered Markdown block: side and 1-based source line range, from the data-md-* attributes. */
 function blockInfo(el: HTMLElement): { side: Side; start: number; end: number } {
   return { side: el.dataset.mdSide === 'old' ? 'old' : 'new', start: Number(el.dataset.mdStart), end: Number(el.dataset.mdEnd) };
 }
 
+const mdBlocks = (root: HTMLElement) => [...root.querySelectorAll<HTMLElement>('[data-md-start]')];
+
 /** The Markdown block on that side whose line range contains the line. */
 export function findMdBlock(root: HTMLElement, side: Side, line: number): HTMLElement | undefined {
-  for (const el of root.querySelectorAll<HTMLElement>('[data-md-start]')) {
+  return mdBlocks(root).find((el) => {
     const b = blockInfo(el);
-    if (b.side === side && line >= b.start && line <= b.end) return el;
-  }
-  return undefined;
+    return b.side === side && line >= b.start && line <= b.end;
+  });
 }
 
-/** The comment anchor element for a line: a code row or a Markdown block. */
-function anchorFor(target: CommentTarget, side: Side, line: number): HTMLElement | undefined {
-  const diff = target.diffRoot();
-  if (diff) return findRow(diff, side, line);
-  const md = target.mdRoot();
-  return md ? findMdBlock(md, side, line) : undefined;
+/** Range of a group of blocks: the new side if any block is on it, from the first start to the last end. */
+function rangeFromBlocks(blocks: HTMLElement[]): LineRange | undefined {
+  const infos = blocks.map(blockInfo);
+  if (!infos.length) return undefined;
+  const side: Side = infos.some((b) => b.side === 'new') ? 'new' : 'old';
+  const own = infos.filter((b) => b.side === side);
+  const line = Math.min(...own.map((b) => b.start));
+  const end = Math.max(...own.map((b) => b.end));
+  return { side, line, endLine: end > line ? end : undefined };
 }
+
+// ------------------------------------------------------------ code rows
+
+/**
+ * Code rows of a line range in display order. On the new side of a unified diff, removed rows
+ * between the first and last matching row are included too, because they sit inside the range.
+ */
+function rowsInRange(root: HTMLElement, side: Side, line: number, endLine: number): HTMLTableRowElement[] {
+  const sides = root.querySelectorAll<HTMLElement>('.d2h-file-side-diff');
+  const scope = sides.length === 2 ? sides[side === 'old' ? 0 : 1] : root;
+  const rows = [...scope.querySelectorAll<HTMLTableRowElement>('tbody tr')];
+  const inRange = (tr: HTMLTableRowElement) => {
+    const info = rowSideLine(tr);
+    return !!info && info.side === side && info.line >= line && info.line <= endLine && (side === 'new' || info.kind === 'del');
+  };
+  const first = rows.findIndex(inRange);
+  if (first === -1) return [];
+  let last = first;
+  rows.forEach((tr, i) => {
+    if (inRange(tr)) last = i;
+  });
+  return rows.slice(first, last + 1).filter((tr) => {
+    const info = rowSideLine(tr);
+    return info && (inRange(tr) || (side === 'new' && info.kind === 'del'));
+  });
+}
+
+/** Range and quoted code of a group of rows. Mixed removed/other rows get -, + and space markers. */
+function rangeFromRows(rows: HTMLTableRowElement[]): (LineRange & { quote: string }) | undefined {
+  const seen = new Set<HTMLTableRowElement>();
+  const items: { side: Side; line: number; kind: string; text: string }[] = [];
+  for (const tr of rows) {
+    const a = anchorFromRow(tr);
+    if (!a || seen.has(a.row)) continue;
+    seen.add(a.row);
+    items.push({ side: a.side, line: a.line, kind: a.kind, text: a.row.querySelector('.d2h-code-line-ctn')?.textContent ?? '' });
+  }
+  if (!items.length) return undefined;
+  const side: Side = items.some((i) => i.side === 'new') ? 'new' : 'old';
+  const lines = items.filter((i) => i.side === side).map((i) => i.line);
+  const line = Math.min(...lines);
+  const end = Math.max(...lines);
+  const mixed = items.some((i) => i.kind === 'del') && items.some((i) => i.kind !== 'del');
+  const mark = (k: string) => (k === 'del' ? '- ' : k === 'ins' ? '+ ' : '  ');
+  const quote = items.map((i) => (mixed ? mark(i.kind) : '') + i.text).join('\n');
+  return { side, line, endLine: end > line ? end : undefined, quote };
+}
+
+// ------------------------------------------------------------ text selection
+
+/** True when the selection covers some text of the element (or all of an empty element). */
+function selectionCovers(range: Range, el: Element): boolean {
+  const r = document.createRange();
+  r.selectNodeContents(el);
+  const s = range.comparePoint(r.startContainer, r.startOffset);
+  const e = range.comparePoint(r.endContainer, r.endOffset);
+  if (s > 0 || e < 0) return false;
+  const i = document.createRange();
+  if (s < 0) i.setStart(range.startContainer, range.startOffset);
+  else i.setStart(r.startContainer, r.startOffset);
+  if (e > 0) i.setEnd(range.endContainer, range.endOffset);
+  else i.setEnd(r.endContainer, r.endOffset);
+  if (i.toString().length > 0) return true;
+  return !el.textContent && s === 0 && e === 0 && !(r.startContainer === range.endContainer && r.startOffset === range.endOffset);
+}
+
+function currentSelection(): Range | undefined {
+  const sel = window.getSelection();
+  return sel && !sel.isCollapsed && sel.rangeCount ? sel.getRangeAt(0) : undefined;
+}
+
+// ------------------------------------------------------------ controller
 
 interface EditorState {
   filePath: string;
   side: Side;
   line: number;
-  /** Last line of a Markdown block. */
   endLine?: number;
+  /** Code or Markdown source quoted in the copied text. */
+  quote: string;
+  /** The comment covers rendered Markdown blocks. */
+  block: boolean;
   /** Comment being edited, or undefined for a new one. */
   editingId?: string;
   card: HTMLElement;
   textarea: HTMLTextAreaElement;
 }
 
+/** The line a thread is drawn under: the last line of the range. */
+const displayLine = (c: { line: number; endLine?: number }) => c.endLine ?? c.line;
+
 export class CommentsController {
   private comments: ReviewComment[] = [];
   private editor?: EditorState;
   private readonly addBtn: HTMLButtonElement;
-  private hoverAnchor?: { target: CommentTarget; side: Side; line: number };
+  private hover?: { target: CommentTarget; side: Side; line: number; el: HTMLElement };
   /** Split view: observers that keep spacer rows as tall as their comment rows. */
   private readonly observers = new WeakMap<HTMLElement, ResizeObserver[]>();
+  /** Quote of the last selected code range, used when the editor opens for that same range. */
+  private selectionQuote?: { key: string; quote: string };
 
   constructor(
     private readonly content: HTMLElement,
@@ -67,12 +162,15 @@ export class CommentsController {
     private readonly targetAt: (el: Element) => CommentTarget | undefined,
     private readonly onChange: () => void,
   ) {
-    this.addBtn = h('button', { class: 'cr-add-btn', title: 'Add a comment on this line', hidden: true }, '+');
+    this.addBtn = h('button', { class: 'cr-add-btn', title: 'Add a comment (select several lines first to comment on all of them)', hidden: true }, '+');
+    // Keep the text selection: it decides whether the comment covers several lines.
     this.addBtn.addEventListener('mousedown', (e) => e.preventDefault());
     this.addBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      const hover = this.hoverAnchor;
-      if (hover) this.open(hover.target, hover.side, hover.line);
+      const hv = this.hover;
+      if (!hv) return;
+      const r = this.selectionRangeFor(hv.el) ?? { side: hv.side, line: hv.line };
+      this.open(hv.target, r);
     });
     this.installHover();
   }
@@ -106,28 +204,79 @@ export class CommentsController {
     );
   }
 
+  /**
+   * The line range of the current text selection, when it covers the clicked row or block and spans
+   * more than one row/block of the same file. Otherwise undefined (a normal one-line comment).
+   */
+  selectionRangeFor(el: Element): LineRange | undefined {
+    const range = currentSelection();
+    const target = range && this.targetAt(el);
+    if (!range || !target) return undefined;
+    const diff = target.diffRoot();
+    if (diff) {
+      const clicked = el.closest('tr');
+      if (!clicked) return undefined;
+      const rows = [...diff.querySelectorAll<HTMLTableRowElement>('tbody tr')].filter((tr) => {
+        const ctn = tr.querySelector('.d2h-code-line-ctn');
+        return rowSideLine(tr) && ctn && selectionCovers(range, ctn);
+      });
+      const clickedAnchor = anchorFromRow(clicked)?.row;
+      if (rows.length < 2 || !rows.some((tr) => tr === clicked || anchorFromRow(tr)?.row === clickedAnchor)) return undefined;
+      const r = rangeFromRows(rows);
+      if (!r) return undefined;
+      // Keep the quote of exactly the selected rows. open() only gets line numbers back
+      // (through the host for the context menu), and those cannot tell which removed rows were selected.
+      this.selectionQuote = { key: rangeKey(target.filePath, r), quote: r.quote };
+      return { side: r.side, line: r.line, endLine: r.endLine };
+    }
+    const md = target.mdRoot();
+    const block = el.closest<HTMLElement>('[data-md-start]');
+    if (!md || !block) return undefined;
+    const blocks = mdBlocks(md).filter((b) => selectionCovers(range, b));
+    if (blocks.length < 2 || !blocks.includes(block)) return undefined;
+    return rangeFromBlocks(blocks);
+  }
+
   // ------------------------------------------------------------ editor
 
-  /** Open the popup editor under a line (from the context menu, the "+" button or Edit). */
-  open(target: CommentTarget, side: Side, line: number, editingId?: string) {
-    const anchor = anchorFor(target, side, line);
-    if (!anchor) return false;
+  /** Open the popup editor for a line or range (context menu, "+" button), or for an existing comment (Edit). */
+  open(target: CommentTarget, range: LineRange, editingId?: string) {
     const existing = editingId ? this.comments.find((c) => c.id === editingId) : undefined;
-    // A Markdown block comment covers the whole block: its first line and, if longer, its last line.
-    let endLine: number | undefined;
-    if (anchor.dataset.mdStart && !existing) {
-      const b = blockInfo(anchor);
-      line = b.start;
-      endLine = b.end > b.start ? b.end : undefined;
-    } else if (existing) {
-      endLine = existing.endLine;
+    let { side, line, endLine } = existing ?? range;
+    let quote = existing?.lineText ?? '';
+    let block = existing?.block ?? false;
+    if (!existing) {
+      const diff = target.diffRoot();
+      const md = !diff ? target.mdRoot() : null;
+      if (diff) {
+        const r = rangeFromRows(rowsInRange(diff, side, line, endLine ?? line));
+        if (!r) return false;
+        ({ side, line, endLine, quote } = r);
+        const sel = this.selectionQuote;
+        if (sel && sel.key === rangeKey(target.filePath, range)) quote = sel.quote;
+        this.selectionQuote = undefined;
+      } else if (md) {
+        // Widen to whole blocks.
+        const blocks = mdBlocks(md).filter((el) => {
+          const b = blockInfo(el);
+          return b.side === side && b.end >= line && b.start <= (endLine ?? line);
+        });
+        const r = rangeFromBlocks(blocks);
+        if (!r) return false;
+        ({ side, line, endLine } = r);
+        const src = (target.sourceText(side) ?? '').replace(/\r\n/g, '\n').split('\n');
+        quote = src.slice(line - 1, endLine ?? line).join('\n');
+        block = true;
+      } else {
+        return false;
+      }
     }
+
     const textarea = h('textarea', { class: 'cr-input', rows: 4, placeholder: 'Your review comment… (Ctrl+Enter to save, Esc to cancel)' });
     textarea.value = existing?.text ?? '';
     const save = h('button', { class: 'btn primary small' }, existing ? 'Update' : 'Save');
     const cancel = h('button', { class: 'btn small' }, 'Cancel');
-    const lines = endLine ? `${line}-${endLine}` : `${line}`;
-    const where = `${side === 'old' ? (target.oldPath ?? target.filePath) : target.filePath}:${lines}${side === 'old' ? (endLine ? ' (removed)' : ' (removed line)') : ''}`;
+    const where = describe(side === 'old' ? (target.oldPath ?? target.filePath) : target.filePath, side, line, endLine);
     const card = h(
       'div',
       { class: 'cr-card cr-editor' },
@@ -135,7 +284,7 @@ export class CommentsController {
       textarea,
       h('div', { class: 'cr-actions' }, cancel, save),
     );
-    const editor: EditorState = { filePath: target.filePath, side, line, endLine, editingId, card, textarea };
+    const editor: EditorState = { filePath: target.filePath, side, line, endLine, quote, block, editingId, card, textarea };
     save.addEventListener('click', () => this.saveEditor(target));
     cancel.addEventListener('click', () => this.closeEditor());
     textarea.addEventListener('keydown', (e) => {
@@ -154,15 +303,16 @@ export class CommentsController {
       if (prevTarget) this.decorate(prevTarget);
     }
     this.decorate(target);
+    if (!card.isConnected) return false;
     textarea.focus();
     card.scrollIntoView({ block: 'nearest' });
     return true;
   }
 
-  /** Open the editor for a line the host names (context-menu command). */
-  openFromHost(filePath: string, side: Side, line: number) {
+  /** Open the editor for a line or range the host names (context-menu command). */
+  openFromHost(filePath: string, range: LineRange) {
     const t = this.targetFor(filePath);
-    if (t) this.open(t, side, line);
+    if (t) this.open(t, range);
   }
 
   private closeEditor() {
@@ -181,31 +331,21 @@ export class CommentsController {
       return;
     }
     const existing = ed.editingId ? this.comments.find((c) => c.id === ed.editingId) : undefined;
-    let comment: ReviewComment;
-    if (existing) {
-      comment = { ...existing, text };
-    } else {
-      let lineText: string;
-      const anchor = anchorFor(target, ed.side, ed.line);
-      if (anchor?.dataset.mdStart) {
-        const src = target.sourceText(ed.side) ?? '';
-        lineText = src.replace(/\r\n/g, '\n').split('\n').slice(ed.line - 1, ed.endLine ?? ed.line).join('\n');
-      } else {
-        lineText = anchor?.querySelector('.d2h-code-line-ctn')?.textContent ?? '';
-      }
-      comment = {
-        id: makeId(),
-        filePath: target.filePath,
-        path: ed.side === 'old' ? (target.oldPath ?? target.filePath) : target.filePath,
-        side: ed.side,
-        line: ed.line,
-        ...(ed.endLine ? { endLine: ed.endLine } : {}),
-        rev: ed.side === 'old' ? target.fromRev : target.toRev,
-        lineText,
-        text,
-        created: new Date().toISOString(),
-      };
-    }
+    const comment: ReviewComment = existing
+      ? { ...existing, text }
+      : {
+          id: makeId(),
+          filePath: target.filePath,
+          path: ed.side === 'old' ? (target.oldPath ?? target.filePath) : target.filePath,
+          side: ed.side,
+          line: ed.line,
+          ...(ed.endLine ? { endLine: ed.endLine } : {}),
+          ...(ed.block ? { block: true } : {}),
+          rev: ed.side === 'old' ? target.fromRev : target.toRev,
+          lineText: ed.quote,
+          text,
+          created: new Date().toISOString(),
+        };
     this.comments = [...this.comments.filter((c) => c.id !== comment.id), comment];
     this.post({ type: 'saveComment', comment });
     this.editor = undefined;
@@ -222,7 +362,7 @@ export class CommentsController {
 
   // ------------------------------------------------------------ inline display
 
-  /** Draw comment rows (and the open editor) into a rendered diff. Call after every render. */
+  /** Draw comment threads (and the open editor) into a rendered section. Call after every render. */
   decorate(target: CommentTarget) {
     const ed = this.editor?.filePath === target.filePath ? this.editor : undefined;
     const root = target.diffRoot();
@@ -246,15 +386,24 @@ export class CommentsController {
   /** Markdown view: one thread after each commented block (inside the list for list items). */
   private decorateMarkdown(target: CommentTarget, root: HTMLElement, ed: EditorState | undefined) {
     root.querySelectorAll('.cr-md-thread, .cr-md-li').forEach((el) => el.remove());
+    root.querySelectorAll('.cr-range').forEach((el) => el.classList.remove('cr-range'));
+    const blockFor = (c: { side: Side; line: number; endLine?: number }) =>
+      findMdBlock(root, c.side, displayLine(c)) ?? findMdBlock(root, c.side, c.line);
     const groups = new Map<HTMLElement, ReviewComment[]>();
     for (const c of this.visible(target)) {
-      const block = findMdBlock(root, c.side, c.line);
+      const block = blockFor(c);
       if (!block) continue;
       if (!groups.has(block)) groups.set(block, []);
       groups.get(block)!.push(c);
     }
-    const edBlock = ed ? findMdBlock(root, ed.side, ed.line) : undefined;
+    const edBlock = ed && !ed.editingId ? blockFor(ed) : undefined;
     if (edBlock && !groups.has(edBlock)) groups.set(edBlock, []);
+    if (ed?.endLine) {
+      for (const el of mdBlocks(root)) {
+        const b = blockInfo(el);
+        if (b.side === ed.side && b.end >= ed.line && b.start <= ed.endLine) el.classList.add('cr-range');
+      }
+    }
     for (const [block, items] of groups) {
       const thread = this.thread(target, items, ed, block === edBlock);
       thread.classList.add('cr-md-thread');
@@ -265,22 +414,26 @@ export class CommentsController {
 
   private decorateCode(target: CommentTarget, root: HTMLElement, ed: EditorState | undefined) {
     root.querySelectorAll('tr.cr-row, tr.cr-spacer').forEach((r) => r.remove());
+    root.querySelectorAll('.cr-range').forEach((el) => el.classList.remove('cr-range'));
     this.observers.get(root)?.forEach((o) => o.disconnect());
     const observers: ResizeObserver[] = [];
     this.observers.set(root, observers);
 
-    const groups = new Map<string, { side: Side; line: number; items: ReviewComment[] }>();
+    const rowFor = (c: { side: Side; line: number; endLine?: number }) =>
+      findRow(root, c.side, displayLine(c)) ?? findRow(root, c.side, c.line);
+    const groups = new Map<HTMLTableRowElement, ReviewComment[]>();
     for (const c of this.visible(target)) {
-      const key = `${c.side}:${c.line}`;
-      if (!groups.has(key)) groups.set(key, { side: c.side, line: c.line, items: [] });
-      groups.get(key)!.items.push(c);
-    }
-    if (ed && !groups.has(`${ed.side}:${ed.line}`)) groups.set(`${ed.side}:${ed.line}`, { side: ed.side, line: ed.line, items: [] });
-
-    for (const g of groups.values()) {
-      const row = findRow(root, g.side, g.line);
+      const row = rowFor(c);
       if (!row) continue;
-      const thread = this.thread(target, g.items, ed, !!ed && ed.side === g.side && ed.line === g.line);
+      if (!groups.has(row)) groups.set(row, []);
+      groups.get(row)!.push(c);
+    }
+    const edRow = ed && !ed.editingId ? rowFor(ed) : undefined;
+    if (edRow && !groups.has(edRow)) groups.set(edRow, []);
+    if (ed?.endLine) rowsInRange(root, ed.side, ed.line, ed.endLine).forEach((tr) => tr.classList.add('cr-range'));
+
+    for (const [row, items] of groups) {
+      const thread = this.thread(target, items, ed, row === edRow);
       const commentRow = h('tr', { class: 'cr-row' }, h('td', { colspan: 2 }, thread));
       row.after(commentRow);
       const other = pairedRow(row);
@@ -314,17 +467,18 @@ export class CommentsController {
       }, 3000);
     });
     const edit = h('button', { class: 'btn small' }, 'Edit');
-    edit.addEventListener('click', () => this.open(target, c.side, c.line, c.id));
+    edit.addEventListener('click', () => this.open(target, c, c.id));
     const date = new Date(c.created).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+    const lines = c.endLine ? h('span', { class: 'muted' }, ` · lines ${c.line}–${c.endLine}`) : null;
     return h(
       'div',
       { class: 'cr-card', 'data-comment-id': c.id },
-      h('div', { class: 'cr-card-head' }, h('span', { class: 'cr-who' }, 'My comment'), h('span', { class: 'muted' }, ` · ${date}`), h('span', { class: 'spacer' }), edit, del),
+      h('div', { class: 'cr-card-head' }, h('span', { class: 'cr-who' }, 'My comment'), lines, h('span', { class: 'muted' }, ` · ${date}`), h('span', { class: 'spacer' }), edit, del),
       h('div', { class: 'cr-text' }, c.text),
     );
   }
 
-  // ------------------------------------------------------------ gutter "+" button
+  // ------------------------------------------------------------ hover "+" button
 
   private installHover() {
     let queued: MouseEvent | undefined;
@@ -344,45 +498,63 @@ export class CommentsController {
 
   private hideAdd() {
     this.addBtn.hidden = true;
-    this.hoverAnchor = undefined;
+    this.hover = undefined;
+  }
+
+  private showAdd(top: number, left: number) {
+    if (!this.addBtn.isConnected) this.content.append(this.addBtn); // a new comparison clears the content
+    const c = this.content.getBoundingClientRect();
+    this.addBtn.style.top = `${top - c.top + this.content.scrollTop}px`;
+    this.addBtn.style.left = `${left - c.left}px`;
+    this.addBtn.hidden = false;
   }
 
   private updateHover(e: MouseEvent) {
     const el = e.target as Element | null;
     if (!el || el === this.addBtn) return;
-    if (el.closest('.markdown-body')) return this.updateMarkdownHover(el);
+    const article = el.closest<HTMLElement>('.markdown-body');
+    if (article) return this.updateMarkdownHover(article, el, e.clientY);
     const tr = el.closest('tr');
     const anchor = tr && !tr.closest('.cr-row') ? anchorFromRow(tr) : undefined;
     const target = anchor && this.targetAt(tr!);
     if (!anchor || !target) return this.hideAdd();
-    // Show the button on the gutter of the hovered row (its own side in split view).
-    if (!this.addBtn.isConnected) this.content.append(this.addBtn); // a new comparison clears the content
-    const gutter = tr!.cells[0];
-    const g = gutter.getBoundingClientRect();
-    const c = this.content.getBoundingClientRect();
+    // On the gutter of the hovered row (its own side in split view).
+    const g = tr!.cells[0].getBoundingClientRect();
     const r = tr!.getBoundingClientRect();
-    this.addBtn.style.top = `${r.top - c.top + this.content.scrollTop + (r.height - 16) / 2}px`;
-    this.addBtn.style.left = `${g.left - c.left + 2}px`;
-    this.addBtn.hidden = false;
-    this.hoverAnchor = { target, side: anchor.side, line: anchor.line };
+    this.showAdd(r.top + (r.height - 16) / 2, g.left + 2);
+    this.hover = { target, side: anchor.side, line: anchor.line, el: tr! };
   }
 
-  private updateMarkdownHover(el: Element) {
-    const block = el.closest('.cr-md-thread, .cr-md-li') ? null : el.closest<HTMLElement>('[data-md-start]');
-    const article = block?.closest<HTMLElement>('.markdown-body');
-    const target = block && this.targetAt(block);
-    if (!block || !article || !target) return this.hideAdd();
-    if (!this.addBtn.isConnected) this.content.append(this.addBtn);
-    // In the article's left padding, level with the block's first line.
-    const c = this.content.getBoundingClientRect();
+  /**
+   * The "+" sits in the article's left padding, which belongs to no block. So the block is found by
+   * the mouse's vertical position, not by the element under it: moving left to the "+" keeps it.
+   */
+  private updateMarkdownHover(article: HTMLElement, el: Element, y: number) {
+    if (el.closest('.cr-md-thread, .cr-md-li')) return this.hideAdd();
+    const block = mdBlocks(article).find((b) => {
+      const r = b.getBoundingClientRect();
+      return y >= r.top && y < r.bottom;
+    });
+    if (!block) {
+      // In the gap between two blocks: keep the current block.
+      if (this.hover && article.contains(this.hover.el)) return;
+      return this.hideAdd();
+    }
+    const target = this.targetAt(block);
+    if (!target) return this.hideAdd();
     const b = block.getBoundingClientRect();
     const a = article.getBoundingClientRect();
-    this.addBtn.style.top = `${b.top - c.top + this.content.scrollTop + 3}px`;
-    this.addBtn.style.left = `${a.left - c.left + 6}px`;
-    this.addBtn.hidden = false;
+    this.showAdd(b.top + 3, a.left + 6);
     const info = blockInfo(block);
-    this.hoverAnchor = { target, side: info.side, line: info.start };
+    this.hover = { target, side: info.side, line: info.start, el: block };
   }
+}
+
+const rangeKey = (filePath: string, r: LineRange) => `${filePath}|${r.side}|${r.line}|${r.endLine ?? ''}`;
+
+function describe(path: string, side: Side, line: number, endLine?: number) {
+  const lines = endLine ? `${line}-${endLine}` : `${line}`;
+  return `${path}:${lines}${side === 'old' ? (endLine ? ' (removed)' : ' (removed line)') : ''}`;
 }
 
 function makeId() {

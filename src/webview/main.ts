@@ -211,7 +211,7 @@ window.addEventListener('message', (event) => {
       for (const s of sections.values()) commentsCtl.decorate(s.commentTarget);
       break;
     case 'startComment':
-      commentsCtl.openFromHost(msg.filePath, msg.side, msg.line);
+      commentsCtl.openFromHost(msg.filePath, { side: msg.side, line: msg.line, endLine: msg.endLine });
       break;
     case 'fileContents':
       pending.get(msg.requestId)?.(msg);
@@ -357,12 +357,18 @@ installCodeNav(content, {
     const root = (window as unknown as { __REPO_ROOT__?: string }).__REPO_ROOT__;
     return loc && root ? { root, ...loc } : undefined;
   },
-  lineContextFor(anchor) {
+  lineContextFor(anchor, clicked) {
     const section = sectionOfRow(anchor.row);
     const root = (window as unknown as { __REPO_ROOT__?: string }).__REPO_ROOT__;
-    return section && root ? { root, commentFile: section.commentTarget.filePath, commentSide: anchor.side, commentLine: anchor.line } : undefined;
+    if (!section || !root) return undefined;
+    return { root, commentFile: section.commentTarget.filePath, ...lineContext(commentsCtl.selectionRangeFor(clicked) ?? { side: anchor.side, line: anchor.line }) };
   },
 });
+
+/** Context-menu fields for "Add Comment…": one line, or a selected range. */
+function lineContext(r: { side: Side; line: number; endLine?: number }): Record<string, string | number> {
+  return { commentSide: r.side, commentLine: r.line, ...(r.endLine ? { commentEndLine: r.endLine } : {}) };
+}
 
 function sectionOfRow(el: Element): FileSection | undefined {
   return (el.closest('.file-section') as (HTMLElement & { __section?: FileSection }) | null)?.__section;
@@ -379,12 +385,12 @@ document.addEventListener(
     const section = sectionOfRow(block);
     const root = (window as unknown as { __REPO_ROOT__?: string }).__REPO_ROOT__;
     if (!section || !root) return;
+    const single = { side: (block.dataset.mdSide === 'old' ? 'old' : 'new') as Side, line: Number(block.dataset.mdStart) };
     block.dataset.vscodeContext = JSON.stringify({
       codeReaderLine: true,
       root,
       commentFile: section.commentTarget.filePath,
-      commentSide: block.dataset.mdSide === 'old' ? 'old' : 'new',
-      commentLine: Number(block.dataset.mdStart),
+      ...lineContext(commentsCtl.selectionRangeFor(block) ?? single),
     });
   },
   true,

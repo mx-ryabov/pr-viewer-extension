@@ -116,6 +116,8 @@ Module._load = function (request, ...rest) {
   assert.deepEqual(posted.find((m) => m.type === 'comments'), { type: 'comments', comments: [] });
   await commands['codeReader.addComment']({ root: repo, commentFile: 'src/utils/math.ts', commentSide: 'new', commentLine: '5' });
   assert.deepEqual(posted.at(-1), { type: 'startComment', filePath: 'src/utils/math.ts', side: 'new', line: 5 });
+  await commands['codeReader.addComment']({ root: repo, commentFile: 'src/utils/math.ts', commentSide: 'new', commentLine: '5', commentEndLine: '7' });
+  assert.deepEqual(posted.at(-1), { type: 'startComment', filePath: 'src/utils/math.ts', side: 'new', line: 5, endLine: 7 });
   console.log('host smoke test passed');
 })().catch((e) => {
   console.error(e);

@@ -79,8 +79,10 @@ export interface ReviewComment {
   side: 'old' | 'new';
   /** 1-based line number at `rev`. For a rendered Markdown block, its first line. */
   line: number;
-  /** Last line of a rendered Markdown block that spans several lines. */
+  /** Last line, when the comment covers several lines (selected rows or a Markdown block). */
   endLine?: number;
+  /** The comment is on rendered Markdown blocks; the quote is block source and may be cut short. */
+  block?: boolean;
   /** Revision of the commented side when the comment was written. */
   rev: string;
   /** Code on that line without the +/- prefix, or the Markdown source of the block. */
@@ -125,7 +127,7 @@ export type HostMessage =
   | { type: 'loading'; text: string }
   | { type: 'comparison'; result: ComparisonResult; viewed: string[]; comments: ReviewComment[] }
   | { type: 'comments'; comments: ReviewComment[] }
-  | { type: 'startComment'; filePath: string; side: 'old' | 'new'; line: number }
+  | { type: 'startComment'; filePath: string; side: 'old' | 'new'; line: number; endLine?: number }
   | { type: 'branches'; branches: BranchInfo[] }
   | { type: 'error'; text: string }
   | { type: 'fileContents'; requestId: number; oldText: string; newText: string };

@@ -1029,3 +1029,13 @@ tr.cr-spacer > td {
 .markdown-body li.cr-md-li::marker {
   content: '';
 }
+
+/* Lines covered by the comment being written. */
+tr.cr-range > td:last-child {
+  box-shadow: inset 3px 0 0 var(--vscode-focusBorder);
+  background-image: linear-gradient(color-mix(in srgb, var(--vscode-focusBorder) 14%, transparent), color-mix(in srgb, var(--vscode-focusBorder) 14%, transparent));
+}
+.markdown-body .cr-range {
+  outline: 1px dashed var(--vscode-focusBorder);
+  outline-offset: 2px;
+}

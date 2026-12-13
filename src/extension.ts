@@ -60,6 +60,8 @@ interface LineMenuContext {
   commentFile: string;
   commentSide: 'old' | 'new';
   commentLine: number;
+  /** Set when the right-click was inside a selection of several lines. */
+  commentEndLine?: number;
 }
 
 class GitContentProvider implements vscode.TextDocumentContentProvider {
@@ -94,7 +96,8 @@ class ReaderPanel {
   static startComment(ctx: LineMenuContext | undefined) {
     const panel = ctx && ReaderPanel.panels.get(ctx.root);
     if (!panel || !ctx) return;
-    panel.post({ type: 'startComment', filePath: ctx.commentFile, side: ctx.commentSide, line: Number(ctx.commentLine) });
+    const endLine = ctx.commentEndLine ? Number(ctx.commentEndLine) : undefined;
+    panel.post({ type: 'startComment', filePath: ctx.commentFile, side: ctx.commentSide, line: Number(ctx.commentLine), ...(endLine ? { endLine } : {}) });
   }
 
   private commentsKey(s: Selection) {
